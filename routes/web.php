@@ -9,7 +9,7 @@ Route::get('/profile-photos/{filename}', [AttendanceController::class, 'profileP
     ->name('profile-photos.show');
 
 Route::prefix('api')->name('api.')->group(function () {
-    Route::post('/auth/register', [AttendanceController::class, 'register'])->middleware('throttle:10,15');
+    Route::post('/auth/register', [AttendanceController::class, 'register'])->middleware('throttle:registration');
     Route::post('/auth/login', [AttendanceController::class, 'login'])->middleware('throttle:10,15');
     Route::post('/auth/password/email', [AttendanceController::class, 'sendPasswordResetLink'])
         ->middleware('throttle:30,1');
@@ -51,9 +51,9 @@ Route::prefix('api')->name('api.')->group(function () {
             Route::delete('/courses/{course}', [AttendanceController::class, 'deleteCourse']);
             Route::get('/attendance', [AttendanceController::class, 'allAttendance']);
             Route::post('/attendance/manual', [AttendanceController::class, 'createManualAttendance'])
-                ->middleware('throttle:30,1');
+                ->middleware('throttle:120,1');
             Route::put('/attendance/{attendance}', [AttendanceController::class, 'updateManualAttendance'])
-                ->middleware('throttle:30,1');
+                ->middleware('throttle:120,1');
             Route::post('/attendance/qr-challenge', [AttendanceController::class, 'createQrChallenge'])
                 ->middleware('throttle:30,1');
             Route::get('/attendance/kiosk-scans', [AttendanceController::class, 'recentKioskAttendanceScans'])

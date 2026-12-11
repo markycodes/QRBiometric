@@ -28,6 +28,8 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class AttendanceController extends Controller
 {
+    private const FULL_DAY_ATTENDANCE_MINUTES = 420;
+
     public function register(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -349,12 +351,15 @@ class AttendanceController extends Controller
             ->where('month', $validated['month'])
             ->first();
 
-        return response()->json($this->monthlySalaryData(
+        $salary = $this->monthlySalaryData(
             $request->user(),
             $validated['month'],
             $settings,
             payrollItem: $payrollItem
-        ));
+        );
+        $salary['thirteenthMonth'] = $this->thirteenthMonthData($request->user());
+
+        return response()->json($salary);
     }
 
     public function adminPayroll(Request $request): JsonResponse
@@ -367,6 +372,7 @@ class AttendanceController extends Controller
         $periodStart = $month;
         $periodEnd = $month->endOfMonth();
         $employees = User::query()->where('role', 'employee')->orderBy('name')->get();
+        $today = CarbonImmutable::now($scheduleTimezone)->startOfDay();
         $attendanceByEmployee = AttendanceSession::query()
             ->whereIn('user_id', $employees->modelKeys())
             ->whereBetween('work_date', [$periodStart->toDateString(), $periodEnd->toDateString()])
@@ -386,11 +392,14 @@ class AttendanceController extends Controller
             'employeesMissingDayOff' => 0,
             'lateMinutes' => 0,
             'grossPayCents' => 0,
+            'regularHolidayPayCents' => 0,
+            'thirteenthMonthCents' => 0,
             'deductionsCents' => 0,
             'netSalaryCents' => 0,
         ];
 
         foreach ($employees as $employee) {
+            $thirteenthMonth = $this->thirteenthMonthData($employee);
             $salary = $this->monthlySalaryData(
                 $employee,
                 $validated['month'],
@@ -404,6 +413,8 @@ class AttendanceController extends Controller
             $totals['employeesMissingDayOff'] += $summary['absentDays'] === null ? 1 : 0;
             $totals['lateMinutes'] += $summary['lateMinutes'];
             $totals['grossPayCents'] += (int) round((float) $summary['grossPay'] * 100);
+            $totals['regularHolidayPayCents'] += (int) round((float) $summary['regularHolidayPay'] * 100);
+            $totals['thirteenthMonthCents'] += (int) round((float) $thirteenthMonth['estimatedAmount'] * 100);
             $totals['deductionsCents'] += (int) round((float) $summary['totalAllDeductions'] * 100);
             $totals['netSalaryCents'] += (int) round((float) $summary['netSalary'] * 100);
             $payrollEmployees[] = [
@@ -412,6 +423,7 @@ class AttendanceController extends Controller
                 'email' => $employee->email,
                 'position' => $employee->position,
                 'profilePhotoUrl' => $this->profilePhotoUrl($employee->profile_photo_path),
+                'thirteenthMonth' => $thirteenthMonth,
                 'dailyRate' => $summary['dailyRate'],
                 'summary' => $summary,
                 'days' => $salary['days'],
@@ -429,6 +441,9 @@ class AttendanceController extends Controller
                 'employeesMissingDayOff' => $totals['employeesMissingDayOff'],
                 'lateMinutes' => $totals['lateMinutes'],
                 'grossPay' => $this->money($totals['grossPayCents']),
+                'regularHolidayPay' => $this->money($totals['regularHolidayPayCents']),
+                'thirteenthMonthYear' => $today->year,
+                'thirteenthMonthTotal' => $this->money($totals['thirteenthMonthCents']),
                 'totalDeductions' => $this->money($totals['deductionsCents']),
                 'netPayroll' => $this->money($totals['netSalaryCents']),
             ],
@@ -451,6 +466,7 @@ class AttendanceController extends Controller
      *         overtimeHours: string,
      *         overtimePay: string,
      *         holidayPay: string,
+     *         regularHolidayPay: string,
      *         nightDifferentialPay: string,
      *         grossEarnings: string,
      *         absentDeduction: string,
@@ -475,9 +491,11 @@ class AttendanceController extends Controller
      *     days: list<array{
      *         date: string,
      *         attendanceType: 'full-day'|'half-day',
+     *         holidayName: string|null,
      *         workedMinutes: int,
      *         lateMinutes: int,
      *         basePay: string,
+     *         regularHolidayPay: string,
      *         latenessDeduction: string,
      *         totalDeductions: string,
      *         netPay: string
@@ -505,9 +523,7 @@ class AttendanceController extends Controller
         $lateMinuteRateCents = (int) round((float) $settings->deduction_per_minute * 100);
         $today = CarbonImmutable::now($scheduleTimezone)->startOfDay();
         $todayDate = $today->toDateString();
-        $employmentStart = CarbonImmutable::instance($employee->created_at)
-            ->setTimezone($scheduleTimezone)
-            ->startOfDay();
+        $employmentStart = $this->employmentStartDate($employee) ?? $month;
         $absenceStart = $month->day(2)->greaterThan($employmentStart)
             ? $month->day(2)
             : $employmentStart;
@@ -518,7 +534,11 @@ class AttendanceController extends Controller
         $absentDates = [];
         if ($dayOffWeekday !== null) {
             for ($date = $absenceStart; $date->lessThanOrEqualTo($absenceEnd); $date = $date->addDay()) {
-                if ($date->dayOfWeekIso !== $dayOffWeekday && ! $attendanceDates->has($date->toDateString())) {
+                if (
+                    $date->dayOfWeekIso !== $dayOffWeekday
+                    && ! $attendanceDates->has($date->toDateString())
+                    && $this->regularHolidayName($date) === null
+                ) {
                     $absentDates[] = $date->toDateString();
                 }
             }
@@ -526,6 +546,7 @@ class AttendanceController extends Controller
         $monthlyLateMinutes = 0;
         $attendanceDayUnits = 0.0;
         $totalLatenessDeductionCents = 0;
+        $totalRegularHolidayPayCents = 0;
         $days = [];
 
         foreach ($attendanceDays as $attendanceDay) {
@@ -585,28 +606,38 @@ class AttendanceController extends Controller
             );
             $workedMinutes = $this->elapsedMinutes($workStart, $finalClockOut);
             $isLateShift = $employee->work_shift === 'late';
-            $attendanceType = $isLateShift
-                ? ($afternoonClockIn !== null && $eveningClockOut !== null ? 'full-day' : 'half-day')
-                : ($morningClockIn === null && ($afternoonClockIn !== null || $eveningClockIn !== null)
+            $hasAfternoonOrEveningAttendanceWithoutMorningIn = $morningClockIn === null
+                && ($afternoonClockIn !== null || $eveningClockIn !== null);
+            $attendanceType = $workedMinutes >= self::FULL_DAY_ATTENDANCE_MINUTES
+                ? 'full-day'
+                : ($hasAfternoonOrEveningAttendanceWithoutMorningIn
                     ? 'half-day'
-                    : 'full-day');
+                    : ($isLateShift
+                        ? ($afternoonClockIn !== null && $eveningClockOut !== null ? 'full-day' : 'half-day')
+                        : 'full-day'));
             $attendanceDayUnits += $attendanceType === 'half-day' ? 0.5 : 1;
             $lateMinutes = $morningLateMinutes + $afternoonLateMinutes;
             $latenessDeductionCents = $lateMinutes * $lateMinuteRateCents;
             $basePayCents = $attendanceType === 'half-day'
                 ? (int) round($dailyRateCents / 2)
                 : $dailyRateCents;
+            $regularHolidayName = $this->regularHolidayName($workDate);
+            $regularHolidayPayCents = $regularHolidayName === null ? 0 : $basePayCents;
+            $dayPayCents = $basePayCents + $regularHolidayPayCents;
             $monthlyLateMinutes += $lateMinutes;
             $totalLatenessDeductionCents += $latenessDeductionCents;
+            $totalRegularHolidayPayCents += $regularHolidayPayCents;
             $days[] = [
                 'date' => $attendanceDay->work_date->toDateString(),
                 'attendanceType' => $attendanceType,
+                'holidayName' => $regularHolidayName,
                 'workedMinutes' => $workedMinutes,
                 'lateMinutes' => $lateMinutes,
                 'basePay' => $this->money($basePayCents),
+                'regularHolidayPay' => $this->money($regularHolidayPayCents),
                 'latenessDeduction' => $this->money($latenessDeductionCents),
                 'totalDeductions' => $this->money($latenessDeductionCents),
-                'netPay' => $this->money(max(0, $basePayCents - $latenessDeductionCents)),
+                'netPay' => $this->money(max(0, $dayPayCents - $latenessDeductionCents)),
             ];
         }
 
@@ -615,7 +646,11 @@ class AttendanceController extends Controller
         $overtimePayCents = (int) round((float) ($payrollItem->overtime_pay ?? 0) * 100);
         $holidayPayCents = (int) round((float) ($payrollItem->holiday_pay ?? 0) * 100);
         $nightDifferentialPayCents = (int) round((float) ($payrollItem->night_differential_pay ?? 0) * 100);
-        $grossEarningsCents = $basePayCents + $overtimePayCents + $holidayPayCents + $nightDifferentialPayCents;
+        $grossEarningsCents = $basePayCents
+            + $totalRegularHolidayPayCents
+            + $overtimePayCents
+            + $holidayPayCents
+            + $nightDifferentialPayCents;
         $absentDeductionCents = $dayOffWeekday === null ? 0 : count($absentDates) * $dailyRateCents;
         $adjustedGrossPayCents = max(
             0,
@@ -651,6 +686,7 @@ class AttendanceController extends Controller
                 'overtimeHours' => number_format((float) ($payrollItem->overtime_hours ?? 0), 2, '.', ''),
                 'overtimePay' => $this->money($overtimePayCents),
                 'holidayPay' => $this->money($holidayPayCents),
+                'regularHolidayPay' => $this->money($totalRegularHolidayPayCents),
                 'nightDifferentialPay' => $this->money($nightDifferentialPayCents),
                 'grossEarnings' => $this->money($grossEarningsCents),
                 'absentDeduction' => $this->money($absentDeductionCents),
@@ -669,6 +705,61 @@ class AttendanceController extends Controller
             ],
             'days' => $days,
         ];
+    }
+
+    /**
+     * @return array{
+     *     year: int,
+     *     monthsIncluded: int,
+     *     basicPayBasis: string,
+     *     estimatedAmount: string
+     * }
+     */
+    private function thirteenthMonthData(User $employee): array
+    {
+        $scheduleTimezone = config('app.work_schedule_timezone');
+        $today = CarbonImmutable::now($scheduleTimezone)->startOfDay();
+        $currentMonth = $today->startOfMonth();
+        $yearStart = $currentMonth->startOfYear();
+        $employmentStart = $this->employmentStartDate($employee);
+
+        if ($employmentStart === null || $employmentStart->greaterThan($today)) {
+            return [
+                'year' => $today->year,
+                'monthsIncluded' => 0,
+                'basicPayBasis' => $this->money(0),
+                'estimatedAmount' => $this->money(0),
+            ];
+        }
+
+        $eligibilityStart = $employmentStart->greaterThan($yearStart)
+            ? $employmentStart
+            : $yearStart;
+        $firstMonth = $eligibilityStart->startOfMonth();
+        $monthsIncluded = (int) $currentMonth->format('n') - (int) $firstMonth->format('n') + 1;
+        $monthlySalaryCents = (int) round((float) $employee->monthly_salary * 100);
+        $basicPayBasisCents = $monthlySalaryCents * $monthsIncluded;
+
+        return [
+            'year' => $today->year,
+            'monthsIncluded' => $monthsIncluded,
+            'basicPayBasis' => $this->money($basicPayBasisCents),
+            'estimatedAmount' => $this->money((int) round($basicPayBasisCents / 12)),
+        ];
+    }
+
+    private function regularHolidayName(CarbonImmutable $date): ?string
+    {
+        return config('regular_holidays.'.$date->toDateString());
+    }
+
+    private function employmentStartDate(User $employee): ?CarbonImmutable
+    {
+        return $employee->created_at
+            ? CarbonImmutable::instance($employee->created_at)
+                ->setTimezone(config('app.work_schedule_timezone'))
+                ->startOfDay()
+            : null;
     }
 
     private function money(int $cents): string
@@ -1697,73 +1788,11 @@ class AttendanceController extends Controller
                 $targetField => 'The selected account must have the same role as this attendance record.',
             ]);
         }
-        $targetUser = User::query()
-            ->where('role', $targetRole)
-            ->findOrFail($targetUserId);
-        $employeeShift = $targetRole === 'employee' ? $targetUser->work_shift : null;
-        $times = [
-            'morningIn' => $validated['morningIn'] ?? null,
-            'morningOut' => $validated['morningOut'] ?? null,
-            'afternoonIn' => $validated['afternoonIn'] ?? null,
-            'afternoonOut' => $validated['afternoonOut'] ?? null,
-            'eveningIn' => $validated['eveningIn'] ?? null,
-            'eveningOut' => $validated['eveningOut'] ?? null,
-        ];
-        if (
-            $employeeShift === 'late'
-            && ! array_key_exists('eveningIn', $validated)
-            && $times['eveningIn'] === null
-            && $times['afternoonOut'] !== null
-        ) {
-            $times['eveningIn'] = $times['afternoonOut'];
-        }
-
-        if (
-            $times['morningIn'] === null
-            && $times['morningOut'] === null
-            && $times['afternoonIn'] === null
-            && $times['afternoonOut'] === null
-            && $times['eveningIn'] === null
-            && $times['eveningOut'] === null
-        ) {
-            throw ValidationException::withMessages([
-                'morningIn' => 'Enter at least one attendance time.',
-            ]);
-        }
-
-        if (
-            $times['afternoonIn'] !== null
-            && $times['afternoonOut'] !== null
-            && $times['afternoonOut'] <= $times['afternoonIn']
-        ) {
-            throw ValidationException::withMessages([
-                'afternoonOut' => 'Afternoon time-out must be later than afternoon time-in.',
-            ]);
-        }
-        if (
-            $times['eveningIn'] !== null
-            && $times['eveningOut'] !== null
-            && $times['eveningOut'] <= $times['eveningIn']
-        ) {
-            throw ValidationException::withMessages([
-                'eveningOut' => 'Evening time-out must be later than evening time-in.',
-            ]);
-        }
-        if (
-            $employeeShift === 'late'
-            && $times['afternoonOut'] !== null
-            && $times['eveningIn'] !== null
-            && $times['eveningIn'] !== $times['afternoonOut']
-        ) {
-            throw ValidationException::withMessages([
-                'eveningIn' => 'Evening time-in must match the afternoon time-out for the late shift.',
-            ]);
-        }
 
         $updatedAttendance = DB::transaction(function () use (
             $attendance,
             $validated,
-            $times,
+            $scheduleTimezone,
             $targetRole,
             $targetUserId,
             $targetField
@@ -1783,6 +1812,72 @@ class AttendanceController extends Controller
                 ->where('role', $targetRole)
                 ->lockForUpdate()
                 ->findOrFail($targetUserId);
+            $timeColumns = [
+                'morningIn' => 'morning_clock_in',
+                'morningOut' => 'morning_clock_out',
+                'afternoonIn' => 'afternoon_clock_in',
+                'afternoonOut' => 'afternoon_clock_out',
+                'eveningIn' => 'evening_clock_in',
+                'eveningOut' => 'evening_clock_out',
+            ];
+            $times = [];
+            foreach ($timeColumns as $field => $column) {
+                $existingTime = $lockedAttendance->{$column};
+                $times[$field] = array_key_exists($field, $validated)
+                    ? $validated[$field]
+                    : ($existingTime?->setTimezone($scheduleTimezone)->format('H:i'));
+            }
+            $employeeShift = $targetRole === 'employee' ? $targetUser->work_shift : null;
+            if (
+                $employeeShift === 'late'
+                && ! array_key_exists('eveningIn', $validated)
+                && $times['eveningIn'] === null
+                && $times['afternoonOut'] !== null
+            ) {
+                $times['eveningIn'] = $times['afternoonOut'];
+            }
+
+            if (
+                $times['morningIn'] === null
+                && $times['morningOut'] === null
+                && $times['afternoonIn'] === null
+                && $times['afternoonOut'] === null
+                && $times['eveningIn'] === null
+                && $times['eveningOut'] === null
+            ) {
+                throw ValidationException::withMessages([
+                    'morningIn' => 'Enter at least one attendance time.',
+                ]);
+            }
+
+            if (
+                $times['afternoonIn'] !== null
+                && $times['afternoonOut'] !== null
+                && $times['afternoonOut'] <= $times['afternoonIn']
+            ) {
+                throw ValidationException::withMessages([
+                    'afternoonOut' => 'Afternoon time-out must be later than afternoon time-in.',
+                ]);
+            }
+            if (
+                $times['eveningIn'] !== null
+                && $times['eveningOut'] !== null
+                && $times['eveningOut'] <= $times['eveningIn']
+            ) {
+                throw ValidationException::withMessages([
+                    'eveningOut' => 'Evening time-out must be later than evening time-in.',
+                ]);
+            }
+            if (
+                $employeeShift === 'late'
+                && $times['afternoonOut'] !== null
+                && $times['eveningIn'] !== null
+                && $times['eveningIn'] !== $times['afternoonOut']
+            ) {
+                throw ValidationException::withMessages([
+                    'eveningIn' => 'Evening time-in must match the afternoon time-out for the late shift.',
+                ]);
+            }
 
             if (AttendanceSession::query()
                 ->where('user_id', $targetUser->id)
@@ -1858,6 +1953,7 @@ class AttendanceController extends Controller
             'email' => $user->email,
             'role' => $user->role,
             'createdAt' => $user->created_at?->toIso8601String(),
+            'employmentStartDate' => $this->employmentStartDate($user)?->toDateString(),
             'courseId' => $user->course_id,
             'courseName' => $user->course?->name,
             'teacherId' => $user->teacher_id,
@@ -2054,7 +2150,8 @@ class AttendanceController extends Controller
                     || $eveningClockOut !== null)
                 && ($eveningClockIn === null || $eveningClockOut !== null),
             'halfDay' => $morningClockIn === null
-                && ($afternoonClockIn !== null || $eveningClockIn !== null),
+                && ($afternoonClockIn !== null || $eveningClockIn !== null)
+                && $workedMinutes < self::FULL_DAY_ATTENDANCE_MINUTES,
             ...$lateData,
             'workedMinutes' => $workedMinutes,
             'overtimeMinutes' => $overtimeMinutes,

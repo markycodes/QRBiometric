@@ -270,6 +270,9 @@ button { cursor: pointer; }
 .salary-month-heading h3 { margin: 0 0 5px; font: 700 16px Manrope, sans-serif; }
 .salary-month-heading p { margin: 0; color: var(--muted); font-size: 11px; }
 .salary-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.thirteenth-month-content { display: grid; gap: 5px; padding: 16px 19px; }
+.thirteenth-month-amount { color: var(--blue); font: 800 24px Manrope, sans-serif; }
+.thirteenth-month-note { margin: 0; color: var(--muted); font-size: 11px; }
 .admin-payroll-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .payroll-details summary { color: var(--blue); cursor: pointer; font-size: 11px; font-weight: 700; }
 .payroll-detail-content { min-width: 700px; padding: 8px 0; }
@@ -372,6 +375,7 @@ tbody tr:hover { background: #fcfdff; }
 .kiosk-live-scan { display: none; }
 .kiosk-qr-tesda { display: flex; grid-column: 2; grid-row: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px 8px; border: 1px solid rgba(20, 38, 77, .12); border-radius: 16px; background: rgba(255, 255, 255, .9); box-shadow: 0 12px 28px rgba(20, 38, 77, .1); color: #17243b; font: 700 11px Manrope, sans-serif; letter-spacing: .12em; }
 .kiosk-qr-tesda img { display: block; width: min(100%, 112px); max-height: 140px; object-fit: contain; }
+.kiosk-tesda-clock { display: grid; grid-column: 2; grid-row: 1; justify-items: center; gap: 12px; }
 .kiosk-qr { position: relative; display: grid; min-width: 0; min-height: 280px; grid-column: 1; grid-row: 1; place-items: center; border: 0; border-radius: 20px; background: transparent; }
 .kiosk-qr canvas { display: block; max-width: 100%; height: auto; padding: 10px; border: 1px solid rgba(20, 38, 77, .1); border-radius: 18px; background: #fff; box-shadow: 0 14px 36px rgba(20, 38, 77, .16); }
 .kiosk-live-clock { display: none; }
@@ -406,7 +410,10 @@ tbody tr:hover { background: #fcfdff; }
 .kiosk-qr-display:fullscreen .kiosk-qr-arrow { color: #f1c75b; font: 700 clamp(44px, 6vw, 82px)/.8 Arial, sans-serif; animation: kiosk-scan-arrow 1.1s ease-in-out infinite; }
 .kiosk-qr-display:fullscreen .kiosk-qr { position: absolute; z-index: 1; top: 60%; left: 50%; width: min(280px, 100%); min-height: 0; transform: translate(-50%, -50%); }
 .kiosk-qr-display:fullscreen .kiosk-qr canvas { width: 100%; max-width: none; padding: 10px; border: 0; border-radius: 24px; box-shadow: 0 24px 70px rgba(0, 0, 0, .45); }
-.kiosk-qr-display:fullscreen .kiosk-live-clock { position: absolute; top: calc(100% + 18px); left: 50%; display: block; width: max-content; color: #8bffc2; font: 800 clamp(28px, 4vw, 48px)/1 "Courier New", monospace; font-variant-numeric: tabular-nums; letter-spacing: .12em; text-shadow: 0 0 16px rgba(72, 223, 150, .55); transform: translateX(-50%); }
+.kiosk-qr-display:fullscreen .kiosk-tesda-clock { position: absolute; z-index: 5; top: 60%; right: clamp(20px, 4vw, 64px); display: flex; width: clamp(120px, 18vw, 190px); flex-direction: column; align-items: center; gap: 12px; transform: translateY(-50%); }
+.kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-qr-tesda { position: relative; display: grid; width: 100%; min-height: 180px; box-sizing: border-box; place-items: center; gap: 14px; padding: clamp(12px, 2vw, 24px); border-color: rgba(20, 38, 77, .2); background: #fff; font-size: clamp(14px, 1.8vw, 22px); }
+.kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-qr-tesda img { display: block; visibility: visible; width: min(100%, 170px); max-height: 28vmin; height: auto; opacity: 1; object-fit: contain; }
+.kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-live-clock { display: block; width: 100%; margin-top: 12px; color: #8bffc2; font: 800 clamp(24px, 3vw, 40px)/1 "Courier New", monospace; font-variant-numeric: tabular-nums; letter-spacing: .08em; text-align: center; text-shadow: 0 0 12px rgba(72, 223, 150, .4); white-space: nowrap; }
 .kiosk-qr-display:fullscreen .kiosk-live-scan { position: absolute; z-index: 2; top: 60%; left: clamp(20px, 4vw, 64px); display: grid; width: min(340px, 26vw); min-height: min(64vh, 560px); grid-template-rows: auto minmax(0, 1fr) auto; gap: 18px; padding: 24px 20px; border: 1px solid rgba(255, 255, 255, .4); border-radius: 22px; background: rgba(255, 255, 255, .96); box-shadow: 0 24px 65px rgba(0, 0, 0, .28); color: #17243b; transform: translateY(-50%); transition: transform .25s ease, box-shadow .25s ease; }
 .kiosk-live-scan-heading { display: flex; align-items: center; gap: 9px; color: #63718a; font-size: 10px; font-weight: 800; letter-spacing: .14em; }
 .kiosk-live-indicator { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%; background: #16a46d; box-shadow: 0 0 0 4px rgba(22, 164, 109, .14); animation: kiosk-live-pulse 1.6s ease-out infinite; }
@@ -422,8 +429,8 @@ tbody tr:hover { background: #fcfdff; }
 .kiosk-live-student-event { color: #69768d; font-size: 14px; text-transform: capitalize; }
 .kiosk-live-student-expiry { width: min(180px, 100%); height: 6px; overflow: hidden; border-radius: 999px; background: #e5eaf2; }
 .kiosk-live-student-expiry span { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #15966b, #70d7ae); transform-origin: left; animation: kiosk-profile-countdown 10s linear forwards; }
-.kiosk-qr-display:fullscreen .kiosk-qr-tesda { position: absolute; z-index: 2; top: 60%; right: clamp(20px, 4vw, 64px); grid-row: auto; gap: 14px; padding: clamp(12px, 2vw, 24px); font-size: clamp(14px, 1.8vw, 22px); transform: translateY(-50%); }
-.kiosk-qr-display:fullscreen .kiosk-qr-tesda img { width: min(100%, 170px); max-height: 28vmin; }
+.kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-qr-tesda { gap: 14px; padding: clamp(12px, 2vw, 24px); font-size: clamp(14px, 1.8vw, 22px); }
+.kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-qr-tesda img { width: min(100%, 170px); max-height: 28vmin; }
 @keyframes kiosk-scan-arrow { 50% { transform: translateY(14px); } }
 @keyframes kiosk-institution-wave { 0%, 100% { transform: translateY(0) rotate(0); } 25% { transform: translateY(-7px) rotate(-2deg); } 50% { transform: translateY(0) rotate(0); } 75% { transform: translateY(3px) rotate(2deg); } }
 @keyframes kiosk-christmas-snowfall { to { background-position: 30px 240px, -40px 300px, 70px 280px, -25px 360px, 60px 280px, -10px 340px; } }
@@ -453,8 +460,10 @@ tbody tr:hover { background: #fcfdff; }
   .kiosk-qr-display:fullscreen .kiosk-live-student-label { font-size: 9px; }
   .kiosk-qr-display:fullscreen .kiosk-live-student-name { font-size: 16px; }
   .kiosk-qr-display:fullscreen .kiosk-live-student-event { font-size: 11px; }
-  .kiosk-qr-display:fullscreen .kiosk-qr-tesda { right: 10px; width: 76px; padding: 8px; font-size: 9px; }
-  .kiosk-qr-display:fullscreen .kiosk-qr-tesda img { max-height: 16vmin; }
+  .kiosk-qr-display:fullscreen .kiosk-tesda-clock { right: 10px; width: 76px; gap: 8px; }
+  .kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-qr-tesda { min-height: 0; gap: 8px; padding: 8px; font-size: 9px; }
+  .kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-qr-tesda img { max-height: 16vmin; }
+  .kiosk-qr-display:fullscreen .kiosk-tesda-clock .kiosk-live-clock { margin-top: 8px; font-size: 18px; letter-spacing: 0; }
   .kiosk-qr-display:fullscreen .kiosk-qr { top: 67%; }
   .kiosk-qr-display:fullscreen .kiosk-qr-instructions { top: calc(67% - 200px); }
 }

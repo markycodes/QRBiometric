@@ -225,14 +225,33 @@
       user.role === "student" ? api("/api/teachers") : Promise.resolve({ teachers: [] })
     ]);
     const isStudent = profile.role === "student";
+    const isEmployee = profile.role === "employee";
     const needsProfile = isStudent && (!profile.courseId || !profile.teacherId);
     const canCompleteProfile = courses.length > 0 && teachers.length > 0;
+    const companyStartDate = profile.employmentStartDate
+      ? formatDate(new Date(`${profile.employmentStartDate}T12:00:00`), { month: "long", day: "numeric", year: "numeric" })
+      : "Not set";
+    let thirteenthMonth = null;
+    let thirteenthMonthError = "";
+    if (isEmployee) {
+      try {
+        const salary = await api(`/api/attendance/salary?month=${encodeURIComponent(currentMonthValue())}`);
+        if (!salary?.thirteenthMonth) {
+          throw new Error("The server did not return a 13th-month estimate.");
+        }
+        thirteenthMonth = salary.thirteenthMonth;
+      } catch (error) {
+        thirteenthMonthError = error instanceof Error && error.message
+          ? error.message
+          : "Could not load your 13th-month estimate.";
+      }
+    }
     page.innerHTML = `
       <div class="page-heading"><div><h2>${needsProfile ? "Complete your student profile" : "My profile"}</h2><p>${needsProfile ? "Choose your course and teacher to continue to attendance." : "Manage your profile photo and account details."}</p></div></div>
       ${needsProfile && courses.length === 0 ? `<div class="panel"><div class="empty-state">There are no courses available yet. Please ask the administrator to add course options, then return here.</div></div>` : ""}
       ${needsProfile && teachers.length === 0 ? `<div class="panel"><div class="empty-state">There are no teachers available yet. Please ask the administrator to add teachers, then return here.</div></div>` : ""}
       <section class="panel profile-panel">
-        <div class="panel-header"><div><h3 class="panel-title">Profile details</h3><p class="panel-description">${isStudent ? "Choose one course and one teacher from the administrator's lists." : "Set your employee position and choose your work shift. Shift changes apply immediately."}</p></div></div>
+        <div class="panel-header"><div><h3 class="panel-title">Profile details</h3><p class="panel-description">${isStudent ? "Choose one course and one teacher from the administrator's lists." : "Set your employee position and choose your work shift. Shift changes apply immediately."}</p>${isEmployee ? `<p class="panel-description"><strong>Company start date:</strong> ${escapeHtml(companyStartDate)}</p>` : ""}</div></div>
         <form id="profile-form" class="profile-form">
           <div class="profile-photo-field">${profile.profilePhotoUrl ? `<img id="profile-photo-preview" class="profile-photo-preview" src="${escapeHtml(profile.profilePhotoUrl)}" alt="Profile photo preview">` : `<div id="profile-photo-preview" class="profile-photo-preview profile-photo-placeholder">${escapeHtml(initials(profile.name))}</div>`}<div class="field"><label for="profile-photo">Profile picture</label><input id="profile-photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp"><span class="field-help">JPG, PNG, or WebP; maximum 2 MB. You can crop the image before saving.</span></div></div>
           ${isStudent
@@ -242,6 +261,10 @@
           <button type="submit" class="primary-btn" ${needsProfile && !canCompleteProfile ? "disabled" : ""}>Save profile</button>
         </form>
       </section>
+      ${isEmployee ? `<section class="panel section-spacer thirteenth-month-panel">
+        <div class="panel-header"><div><h3 class="panel-title">Estimated 13th-month pay</h3><p class="panel-description">${thirteenthMonth ? `${thirteenthMonth.monthsIncluded} month${thirteenthMonth.monthsIncluded === 1 ? "" : "s"} from your company start month through the current month in ${thirteenthMonth.year}.` : "Your estimate is currently unavailable."}</p></div></div>
+        ${thirteenthMonth ? `<div class="thirteenth-month-content"><strong class="thirteenth-month-amount">${currencyLabel(thirteenthMonth.estimatedAmount)}</strong><p class="thirteenth-month-note">Basic-pay basis (current monthly salary × ${thirteenthMonth.monthsIncluded} months): ${currencyLabel(thirteenthMonth.basicPayBasis)} ÷ 12. Attendance, absence, and lateness do not affect this estimate. Holiday premiums, overtime, allowances, and other additions are excluded.</p></div>` : `<div class="empty-state" role="alert">${escapeHtml(thirteenthMonthError)}</div>`}
+      </section>` : ""}
       <section class="panel profile-password-panel">
         <div class="panel-header"><div><h3 class="panel-title">Change password</h3><p class="panel-description">Confirm your current password before choosing a new one.</p></div></div>
         <form id="profile-password-form" class="profile-form">
@@ -838,7 +861,7 @@
             </div>
             <div class="kiosk-qr-stage">
               <div class="kiosk-qr-instructions" aria-hidden="true"><span>SCAN ME</span><span class="kiosk-qr-arrow">↓</span></div>
-              <div class="kiosk-qr"><canvas id="kiosk-qr-canvas" aria-label="Attendance QR code"></canvas><div id="kiosk-qr-placeholder" class="qr-loading">Generate the attendance QR code to display it here.</div><time id="kiosk-live-clock" class="kiosk-live-clock" aria-label="Current kiosk time" aria-live="off"></time></div>
+              <div class="kiosk-qr"><canvas id="kiosk-qr-canvas" aria-label="Attendance QR code"></canvas><div id="kiosk-qr-placeholder" class="qr-loading">Generate the attendance QR code to display it here.</div></div>
               <aside class="kiosk-live-scan" id="kiosk-live-scan">
                 <div class="kiosk-live-scan-heading"><span class="kiosk-live-indicator"></span><span>LIVE ATTENDANCE SCAN</span></div>
                 <div class="kiosk-live-scan-content" id="kiosk-live-scan-content" aria-live="polite">
@@ -846,7 +869,10 @@
                 </div>
                 <div class="kiosk-live-scan-status" id="kiosk-live-scan-status">Connecting to live attendance…</div>
               </aside>
-              <aside class="kiosk-qr-tesda"><img src="/tesda-logo.webp" alt="TESDA"><span>TESDA</span></aside>
+              <div class="kiosk-tesda-clock">
+                <aside class="kiosk-qr-tesda"><img src="/tesda-logo.webp" alt="TESDA"><span>TESDA</span></aside>
+                <time id="kiosk-live-clock" class="kiosk-live-clock" aria-label="Current kiosk time" aria-live="off"></time>
+              </div>
             </div>
           </div>
           <div class="kiosk-code-action"><span id="kiosk-qr-status" class="scanner-status">No code displayed</span><div class="kiosk-qr-actions"><button type="button" class="primary-btn" data-generate-qr="auto">Generate attendance QR</button></div></div>
@@ -1122,7 +1148,10 @@
             printButton.dataset.originalLabel = originalLabels[index];
           });
           try {
-            const reportEntries = await fetchAttendanceReportEntries(attendanceRole, from, to);
+            const employeeSearch = isDailyReport
+              ? ""
+              : document.getElementById("attendance-search").value.trim();
+            const reportEntries = await fetchAttendanceReportEntries(attendanceRole, from, to, employeeSearch);
             printContent(
               "attendance-print-area",
               "printing-attendance",
@@ -1154,6 +1183,7 @@
         }
       });
       let editingAttendanceId = null;
+      const clearedAttendanceTimes = new Set();
       const attendanceForm = document.getElementById("manual-attendance-form");
       const attendanceDetails = document.querySelector(".manual-attendance-details");
       const attendanceSubmitButton = attendanceForm.querySelector('button[type="submit"]');
@@ -1177,6 +1207,7 @@
       const clearAttendanceEdit = () => {
         editingAttendanceId = null;
         attendanceForm.reset();
+        clearedAttendanceTimes.clear();
         autoEveningInValue = "";
         attendanceTimeClearButtons.forEach((button) => {
           button.hidden = true;
@@ -1190,7 +1221,7 @@
           clearAttendanceEdit();
           attendanceDetails.open = false;
           await filterAttendance(1);
-        }, editingAttendanceId);
+        }, editingAttendanceId, clearedAttendanceTimes);
       });
       cancelAttendanceEdit.addEventListener("click", clearAttendanceEdit);
       if (attendanceEmployeeSelect) {
@@ -1209,13 +1240,22 @@
         const timeName = clearButton.dataset.clearAttendanceTime;
         const timeInput = attendanceForm.elements.namedItem(timeName);
         const previousValue = timeInput.value;
+        clearedAttendanceTimes.add(timeName);
         timeInput.value = "";
         if (timeName === "eveningIn") {
           autoEveningInValue = "";
         } else if (timeName === "afternoonOut" && eveningInInput.value === previousValue) {
           eveningInInput.value = "";
           autoEveningInValue = "";
+          clearedAttendanceTimes.add("eveningIn");
         }
+      });
+      attendanceForm.querySelectorAll('input[type="time"]').forEach((timeInput) => {
+        timeInput.addEventListener("input", () => {
+          if (timeInput.value) {
+            clearedAttendanceTimes.delete(timeInput.name);
+          }
+        });
       });
       document.getElementById("attendance-table").addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
@@ -1225,6 +1265,7 @@
         if (!entry) return;
 
         editingAttendanceId = entry.id;
+        clearedAttendanceTimes.clear();
         if (isStudentAttendance) {
           attendanceForm.elements.namedItem("studentId").value = String(entry.userId);
         } else {
@@ -1375,21 +1416,24 @@
     }
   }
 
-  async function createManualAttendance(event, onSaved, attendanceId = null) {
+  async function createManualAttendance(event, onSaved, attendanceId = null, clearedTimeFields = new Set()) {
     event.preventDefault();
     const form = event.currentTarget;
     const errorEl = document.getElementById("manual-attendance-error");
     const button = form.querySelector('button[type="submit"]');
     const values = new FormData(form);
     const payload = {
-      date: values.get("date"),
-      morningIn: values.get("morningIn") || null,
-      morningOut: values.get("morningOut") || null,
-      afternoonIn: values.get("afternoonIn") || null,
-      afternoonOut: values.get("afternoonOut") || null,
-      eveningIn: values.get("eveningIn") || null,
-      eveningOut: values.get("eveningOut") || null
+      date: values.get("date")
     };
+    const timeFields = ["morningIn", "morningOut", "afternoonIn", "afternoonOut", "eveningIn", "eveningOut"];
+    timeFields.forEach((field) => {
+      const value = values.get(field);
+      if (attendanceId === null || value) {
+        payload[field] = value || null;
+      } else if (clearedTimeFields.has(field)) {
+        payload[field] = null;
+      }
+    });
     if (attendanceId === null || values.get("employeeId") !== null) {
       payload.employeeId = values.get("employeeId");
     } else {
@@ -1461,7 +1505,7 @@
     }).join("")}</tbody></table></div>`;
   }
 
-  async function fetchAttendanceReportEntries(role, from, to) {
+  async function fetchAttendanceReportEntries(role, from, to, search = "") {
     const params = new URLSearchParams({
       role,
       from,
@@ -1469,6 +1513,7 @@
       page: "1",
       perPage: "500",
     });
+    if (search) params.set("search", search);
     const firstPage = await api(`/api/admin/attendance?${params.toString()}`);
     const entries = [...firstPage.entries];
 
@@ -1611,18 +1656,19 @@
     const monthLabel = formatDate(new Date(`${payroll.month}-01T12:00:00`), { month: "long", year: "numeric" });
 
     return `
-      <div class="page-heading salary-month-heading"><div><h3>${escapeHtml(monthLabel)} payroll summary</h3><p>Pay period: ${escapeHtml(payPeriodLabel(payroll.periodStart, payroll.periodEnd))}. Payday is the last day of the month.</p><p>Fixed monthly salary is adjusted for absences and lateness, then combined with monthly additions and deductions.</p></div></div>
+      <div class="page-heading salary-month-heading"><div><h3>${escapeHtml(monthLabel)} payroll summary</h3><p>Pay period: ${escapeHtml(payPeriodLabel(payroll.periodStart, payroll.periodEnd))}. Payday is the last day of the month.</p><p>Fixed monthly salary is adjusted for absences and lateness, then combined with monthly additions and deductions.</p><p>${currencyLabel(summary.regularHolidayPay)} in automatic regular-holiday premiums is included in gross payroll.</p></div></div>
       <div class="stats-grid admin-payroll-stats">
         ${statCard("Employees", summary.employeeCount, "♙", "On payroll")}
         ${statCard("Attendance day equivalents", attendanceDayLabel(summary.attendanceDays), "▤", "Half-day attendance counts as 0.5")}
         ${statCard("Absent days", summary.absentDays, "!", "Scheduled days without attendance")}
         ${statCard("Gross payroll", currencyLabel(summary.grossPay), "₱", "Fixed salary after absence and lateness")}
+        ${statCard("Estimated 13th-month total", currencyLabel(summary.thirteenthMonthTotal), "₱", `All employees · ${summary.thirteenthMonthYear}`)}
         ${statCard("Total deductions", currencyLabel(summary.totalDeductions), "-", "All attendance and payroll deductions")}
         ${statCard("Estimated net payroll", currencyLabel(summary.netPayroll), "₱", "Payday is month-end")}
       </div>
       ${summary.employeesMissingDayOff ? `<p class="small-note">${summary.employeesMissingDayOff} employee${summary.employeesMissingDayOff === 1 ? " has" : "s have"} no weekly day off set, so ${summary.employeesMissingDayOff === 1 ? "their" : "their"} absences are not included.</p>` : ""}
       <section class="panel section-spacer">
-        <div class="panel-header"><div><h3 class="panel-title">Employee salary details</h3><p class="panel-description">Select a month to view attendance days, absences, late deductions, and estimated salary for every employee.</p></div><div class="panel-tools"><input id="admin-payroll-search" class="search-input" type="search" placeholder="Search employees…" aria-label="Search payroll employees"></div></div>
+        <div class="panel-header"><div><h3 class="panel-title">Employee salary details</h3><p class="panel-description">Select a month to view attendance days, absences, late deductions, estimated salary, and each employee’s ${summary.thirteenthMonthYear} 13th-month estimate.</p></div><div class="panel-tools"><input id="admin-payroll-search" class="search-input" type="search" placeholder="Search employees…" aria-label="Search payroll employees"></div></div>
         <div id="admin-payroll-table">${adminPayrollTable(payroll.employees, payroll.month, "")}</div>
       </section>
       <div id="payslip-print-area" class="payslip-print-area" hidden></div>`;
@@ -1634,7 +1680,7 @@
       return `<div class="empty-state">${employees.length ? "No employees match your search." : "No employees are available for payroll."}</div>`;
     }
 
-    return `<div class="table-wrap"><table><thead><tr><th>Employee</th><th>Position</th><th>Fixed monthly salary</th><th>Daily absence rate</th><th>Attendance</th><th>Absent</th><th>Late</th><th>Late deductions</th><th>Estimated net</th><th>Payslip</th><th>Monthly details</th></tr></thead><tbody>${matching.map((employee) => `
+    return `<div class="table-wrap"><table><thead><tr><th>Employee</th><th>Position</th><th>Fixed monthly salary</th><th>Daily absence rate</th><th>Attendance</th><th>Absent</th><th>Late</th><th>Late deductions</th><th>Estimated net</th><th>13th-month estimate (${matching[0].thirteenthMonth.year})</th><th>Payslip</th><th>Monthly details</th></tr></thead><tbody>${matching.map((employee) => `
       <tr>
         <td><div class="person-cell">${profileAvatar(employee)}<div><strong>${escapeHtml(employee.name)}</strong><span>${escapeHtml(employee.email)}</span></div></div></td>
         <td>${escapeHtml(employee.position || "Not set")}</td>
@@ -1645,6 +1691,7 @@
         <td>${minuteLabel(employee.summary.lateMinutes)}</td>
         <td>${currencyLabel(employee.summary.latenessDeduction)}</td>
         <td><strong>${currencyLabel(employee.summary.netSalary)}</strong></td>
+        <td><strong>${currencyLabel(employee.thirteenthMonth.estimatedAmount)}</strong></td>
         <td><button class="secondary-btn" type="button" data-print-payslip="${employee.id}">Payslip</button></td>
         <td><details class="payroll-details"><summary>Edit payroll</summary>${adminEmployeePayrollDetails(employee, month)}</details></td>
       </tr>`).join("")}</tbody></table></div>`;
@@ -1655,10 +1702,10 @@
       ? employee.summary.absentDates.map((date) => formatDate(new Date(`${date}T12:00:00`), { month: "short", day: "numeric" })).join(", ")
       : "None";
     const dayRows = employee.days.length
-      ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Day type</th><th>Hours worked</th><th>Late</th><th>Base pay</th><th>Late deduction</th><th>Net pay</th></tr></thead><tbody>${employee.days.map((day) => `
+      ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Regular holiday</th><th>Day type</th><th>Hours worked</th><th>Late</th><th>Basic pay</th><th>Holiday premium</th><th>Late deduction</th><th>Net pay</th></tr></thead><tbody>${employee.days.map((day) => `
           <tr><td>${formatDate(new Date(`${day.date}T12:00:00`), { month: "short", day: "numeric", year: "numeric" })}</td>
-          <td>${day.attendanceType === "half-day" ? "Half day" : "Full day"}</td><td>${minuteLabel(day.workedMinutes)}</td><td>${day.lateMinutes ? minuteLabel(day.lateMinutes) : "—"}</td>
-          <td>${currencyLabel(day.basePay)}</td><td>${currencyLabel(day.latenessDeduction)}</td><td>${currencyLabel(day.netPay)}</td></tr>`).join("")}</tbody></table></div>`
+          <td>${escapeHtml(day.holidayName || "—")}</td><td>${day.attendanceType === "half-day" ? "Half day" : "Full day"}</td><td>${minuteLabel(day.workedMinutes)}</td><td>${day.lateMinutes ? minuteLabel(day.lateMinutes) : "—"}</td>
+          <td>${currencyLabel(day.basePay)}</td><td>${currencyLabel(day.regularHolidayPay)}</td><td>${currencyLabel(day.latenessDeduction)}</td><td>${currencyLabel(day.netPay)}</td></tr>`).join("")}</tbody></table></div>`
       : `<div class="empty-state">No attendance recorded for this employee in the selected month.</div>`;
 
     const payrollFields = [
@@ -1675,11 +1722,11 @@
     ];
     const payrollForm = `<form class="payroll-input-form" data-monthly-payroll-form="${employee.id}">
       <h4>Monthly payroll details · ${escapeHtml(month)}</h4>
-      <p class="panel-description">Enter the monthly amounts. Overtime, holiday and night-differential pay are not calculated automatically.</p>
+      <p class="panel-description">Enter the monthly amounts. Overtime, manual holiday pay, and night-differential pay are entered manually; regular-holiday premiums are calculated from attendance.</p>
       <div class="payroll-input-grid">${payrollFields.map(([key, label, value, step = "0.01"]) => `<div class="field"><label for="payroll-${employee.id}-${key}">${label} (${key === "overtimeHours" ? "hours" : "PHP"})</label><input id="payroll-${employee.id}-${key}" name="${key}" type="number" min="0" max="${key === "overtimeHours" ? "99999.99" : "99999999.99"}" step="${step}" required value="${escapeHtml(value)}"></div>`).join("")}</div>
       <div class="payroll-form-submit"><div class="form-error" data-payroll-error role="alert"></div><button class="primary-btn" type="submit">Save monthly details</button></div>
     </form>
-    <p><strong>Attendance-adjusted gross:</strong> ${currencyLabel(employee.summary.grossPay)} · <strong>Absent deduction:</strong> ${currencyLabel(employee.summary.absentDeduction)} · <strong>Late deduction:</strong> ${currencyLabel(employee.summary.latenessDeduction)}</p>
+    <p><strong>Attendance-adjusted gross:</strong> ${currencyLabel(employee.summary.grossPay)} · <strong>Regular-holiday premium:</strong> ${currencyLabel(employee.summary.regularHolidayPay)} · <strong>Absent deduction:</strong> ${currencyLabel(employee.summary.absentDeduction)} · <strong>Late deduction:</strong> ${currencyLabel(employee.summary.latenessDeduction)}</p>
     <p><strong>Absent dates:</strong> ${escapeHtml(absentDates)}</p>${dayRows}`;
 
     return `<div class="payroll-detail-content">${payrollForm}</div>`;
@@ -1721,6 +1768,7 @@
       ["OT Hours", Number(summary.overtimeHours || 0).toFixed(2)],
       ["OT Pay", amount(summary.overtimePay)],
       ["Holiday Pay", amount(summary.holidayPay)],
+      ["Regular Holiday Premium", amount(summary.regularHolidayPay)],
       ["ND Pay", amount(summary.nightDifferentialPay)],
       ["Absent (Less)", amount(summary.absentDeduction)],
       ["Late (Less)", amount(summary.latenessDeduction)]
@@ -1832,6 +1880,7 @@
 
   function salarySummary(salary, user) {
     const summary = salary.summary;
+    const thirteenthMonth = salary.thirteenthMonth;
     const monthLabel = formatDate(new Date(`${salary.month}-01T12:00:00`), { month: "long", year: "numeric" });
     const absenceNote = summary.absentDays === null
       ? "Ask your administrator to set your weekly day off before absences can be counted."
@@ -1839,10 +1888,10 @@
         ? `Absent dates: ${summary.absentDates.map((date) => formatDate(new Date(`${date}T12:00:00`), { month: "short", day: "numeric" })).join(", ")}.`
         : "No absences on completed scheduled workdays.";
     const dayRows = salary.days.length
-      ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Day type</th><th>Hours worked</th><th>Late</th><th>Base pay</th><th>Late deduction</th><th>Net pay</th></tr></thead><tbody>${salary.days.map((day) => `
+      ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Regular holiday</th><th>Day type</th><th>Hours worked</th><th>Late</th><th>Basic pay</th><th>Holiday premium</th><th>Late deduction</th><th>Net pay</th></tr></thead><tbody>${salary.days.map((day) => `
           <tr><td>${formatDate(new Date(`${day.date}T12:00:00`), { month: "short", day: "numeric", year: "numeric" })}</td>
-          <td>${day.attendanceType === "half-day" ? "Half day" : "Full day"}</td><td>${minuteLabel(day.workedMinutes)}</td><td>${day.lateMinutes ? minuteLabel(day.lateMinutes) : "—"}</td>
-          <td>${currencyLabel(day.basePay)}</td><td>${currencyLabel(day.latenessDeduction)}</td><td>${currencyLabel(day.netPay)}</td></tr>`).join("")}</tbody></table></div>`
+          <td>${escapeHtml(day.holidayName || "—")}</td><td>${day.attendanceType === "half-day" ? "Half day" : "Full day"}</td><td>${minuteLabel(day.workedMinutes)}</td><td>${day.lateMinutes ? minuteLabel(day.lateMinutes) : "—"}</td>
+          <td>${currencyLabel(day.basePay)}</td><td>${currencyLabel(day.regularHolidayPay)}</td><td>${currencyLabel(day.latenessDeduction)}</td><td>${currencyLabel(day.netPay)}</td></tr>`).join("")}</tbody></table></div>`
       : `<div class="empty-state">No attendance recorded for ${escapeHtml(monthLabel)}.</div>`;
 
     return `
@@ -1854,6 +1903,10 @@
         ${statCard("Estimated net salary", currencyLabel(summary.netSalary), "₱", "Gross pay less deductions")}
         ${statCard("Absent days", summary.absentDays ?? "Not set", "!", "Scheduled days without attendance")}
       </div>
+      <section class="panel section-spacer thirteenth-month-panel">
+        <div class="panel-header"><div><h3 class="panel-title">Estimated 13th-month pay</h3><p class="panel-description">${thirteenthMonth.monthsIncluded} month${thirteenthMonth.monthsIncluded === 1 ? "" : "s"} from your company start month through the current month in ${thirteenthMonth.year}.</p></div></div>
+        <div class="thirteenth-month-content"><strong class="thirteenth-month-amount">${currencyLabel(thirteenthMonth.estimatedAmount)}</strong><p class="thirteenth-month-note">Basic-pay basis (current monthly salary × ${thirteenthMonth.monthsIncluded} months): ${currencyLabel(thirteenthMonth.basicPayBasis)} ÷ 12. Months count from your company start month through the current month. Attendance, absence, and lateness do not affect this estimate. Holiday premiums, overtime, allowances, and other additions are excluded because past salary rates are not stored.</p></div>
+      </section>
       <p class="small-note">${escapeHtml(absenceNote)} Absence deductions use completed scheduled workdays only; today and future dates are not counted.</p>
       <section class="panel section-spacer payslip-screen">
         <div class="panel-header"><div><h3 class="panel-title">Your ${escapeHtml(monthLabel)} payslip</h3><p class="panel-description">Generated from your attendance and payroll details entered by your administrator.</p></div><button class="secondary-btn" type="button" data-print-my-payslip>Print / Save as PDF</button></div>

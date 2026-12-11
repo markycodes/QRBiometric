@@ -6,6 +6,7 @@ use App\Models\AttendanceQrChallenge;
 use App\Models\AttendanceQrScan;
 use App\Models\AttendanceSession;
 use App\Models\Course;
+use App\Models\MonthlyPayrollItem;
 use App\Models\Teacher;
 use App\Models\User;
 use Carbon\Carbon;
@@ -901,7 +902,7 @@ class AttendanceTest extends TestCase
             ->assertJsonPath('entry.eveningClockOut', '2026-11-18T21:00:00+08:00');
     }
 
-    public function test_admin_can_manually_record_past_full_and_half_day_attendance(): void
+    public function test_admin_manual_attendance_counts_seven_hour_afternoon_sessions_as_full_days(): void
     {
         config(['app.work_schedule_timezone' => 'Asia/Manila']);
         $this->travelTo(Carbon::parse('2026-11-11 08:00:00', 'Asia/Manila'));
@@ -955,7 +956,7 @@ class AttendanceTest extends TestCase
             'eveningOut' => '21:00',
         ])
             ->assertCreated()
-            ->assertJsonPath('entry.halfDay', true)
+            ->assertJsonPath('entry.halfDay', false)
             ->assertJsonPath('entry.complete', true)
             ->assertJsonPath('entry.workedMinutes', 480);
         $this->assertDatabaseHas('attendance_sessions', [
@@ -970,18 +971,18 @@ class AttendanceTest extends TestCase
         $this->actingAs($employee)
             ->getJson('/api/attendance/salary?month=2026-11')
             ->assertOk()
-            ->assertJsonPath('summary.attendanceDays', 1.5)
+            ->assertJsonPath('summary.attendanceDays', 2)
             ->assertJsonPath('summary.grossPay', '1000.00')
             ->assertJsonPath('summary.netSalary', '1000.00')
-            ->assertJsonPath('days.1.attendanceType', 'half-day')
-            ->assertJsonPath('days.1.basePay', '500.00');
+            ->assertJsonPath('days.1.attendanceType', 'full-day')
+            ->assertJsonPath('days.1.basePay', '1000.00');
 
         $this->actingAs($admin)
             ->getJson('/api/admin/payroll?month=2026-11')
             ->assertOk()
-            ->assertJsonPath('summary.attendanceDays', 1.5)
+            ->assertJsonPath('summary.attendanceDays', 2)
             ->assertJsonPath('summary.grossPay', '1000.00')
-            ->assertJsonPath('employees.0.summary.attendanceDays', 1.5);
+            ->assertJsonPath('employees.0.summary.attendanceDays', 2);
 
         $this->postJson('/api/admin/attendance/manual', [
             'employeeId' => $employee->id,
@@ -1269,6 +1270,29 @@ class AttendanceTest extends TestCase
             'afternoon_clock_out' => '2026-11-12 09:00:00',
             'evening_clock_out' => '2026-11-12 13:00:00',
         ]);
+
+        $this->actingAs($admin)
+            ->putJson('/api/admin/attendance/'.$attendance->id, [
+                'employeeId' => $employee->id,
+                'date' => '2026-11-12',
+                'morningIn' => '08:20',
+            ])
+            ->assertOk()
+            ->assertJsonPath('entry.morningClockIn', '2026-11-12T08:20:00+08:00')
+            ->assertJsonPath('entry.morningClockOut', '2026-11-12T12:05:00+08:00')
+            ->assertJsonPath('entry.afternoonClockIn', '2026-11-12T12:00:00+08:00')
+            ->assertJsonPath('entry.eveningClockOut', '2026-11-12T21:00:00+08:00');
+
+        $this->putJson('/api/admin/attendance/'.$attendance->id, [
+            'employeeId' => $employee->id,
+            'date' => '2026-11-12',
+            'morningOut' => null,
+        ])
+            ->assertOk()
+            ->assertJsonPath('entry.morningClockOut', null)
+            ->assertJsonPath('entry.morningClockIn', '2026-11-12T08:20:00+08:00')
+            ->assertJsonPath('entry.afternoonClockIn', '2026-11-12T12:00:00+08:00')
+            ->assertJsonPath('entry.eveningClockOut', '2026-11-12T21:00:00+08:00');
     }
 
     public function test_admin_can_edit_student_attendance_without_changing_its_role(): void
@@ -1488,9 +1512,10 @@ class AttendanceTest extends TestCase
         $this->postJson('/api/attendance/scan-qr', ['token' => $timeOutToken])
             ->assertOk()
             ->assertJsonPath('entry.eveningClockOut', '2026-11-16T20:00:00+08:00')
-        ->assertJsonPath('entry.workedMinutes', 420)
+            ->assertJsonPath('entry.workedMinutes', 420)
             ->assertJsonPath('entry.overtimeMinutes', 0)
-            ->assertJsonPath('entry.complete', true);
+            ->assertJsonPath('entry.complete', true)
+            ->assertJsonPath('entry.halfDay', false);
         $this->assertDatabaseHas('attendance_sessions', [
             'user_id' => $employee->id,
             'work_date' => '2026-11-16',
@@ -1498,6 +1523,12 @@ class AttendanceTest extends TestCase
             'evening_clock_in' => '2026-11-16 10:00:00',
             'evening_clock_out' => '2026-11-16 12:00:00',
         ]);
+
+        $this->actingAs($employee)
+            ->getJson('/api/attendance/salary?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('summary.attendanceDays', 1)
+            ->assertJsonPath('days.0.attendanceType', 'full-day');
     }
 
     public function test_evening_overtime_starts_at_a_separate_evening_time_in(): void
@@ -1753,7 +1784,7 @@ class AttendanceTest extends TestCase
 
         $this->getJson('/api/attendance/salary?month=2026-11')
             ->assertOk()
-        ->assertJsonPath('days.0.workedMinutes', 691);
+            ->assertJsonPath('days.0.workedMinutes', 691);
     }
 
     public function test_admin_can_save_late_times_for_both_attendance_sessions(): void
@@ -2116,6 +2147,107 @@ class AttendanceTest extends TestCase
         $this->actingAs($student)->getJson('/api/attendance/salary?month=2026-11')->assertForbidden();
     }
 
+    public function test_employee_13th_month_estimate_uses_earned_basic_pay_for_the_current_year(): void
+    {
+        config(['app.work_schedule_timezone' => 'Asia/Manila']);
+        $this->travelTo(Carbon::parse('2026-11-10 12:00:00', 'Asia/Manila'));
+        $admin = User::create([
+            'name' => 'Administrator',
+            'email' => 'admin@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'admin',
+        ]);
+        $employee = User::create([
+            'name' => 'Employee',
+            'email' => 'employee@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'employee',
+            'day_off_weekday' => 7,
+            'daily_rate' => '300.00',
+            'monthly_salary' => '1200.00',
+        ]);
+        $employee->forceFill([
+            'created_at' => Carbon::parse('2026-11-01 00:00:00', 'Asia/Manila'),
+        ])->save();
+        $this->actingAs($admin)
+            ->putJson('/api/admin/attendance/settings', [
+                'morningLateTime' => '08:00',
+                'afternoonLateTime' => '13:00',
+                'dailyRate' => '300.00',
+                'deductionPerMinute' => '2.00',
+            ])
+            ->assertOk();
+
+        foreach (['2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06', '2026-11-07', '2026-11-09'] as $date) {
+            $clockIn = $date === '2026-11-06' ? "{$date} 00:10:00" : "{$date} 00:00:00";
+            AttendanceSession::create([
+                'user_id' => $employee->id,
+                'work_date' => $date,
+                'clock_in' => $clockIn,
+                'clock_out' => "{$date} 09:00:00",
+                'morning_clock_in' => $clockIn,
+                'morning_clock_out' => "{$date} 04:00:00",
+                'afternoon_clock_in' => "{$date} 05:00:00",
+                'afternoon_clock_out' => "{$date} 09:00:00",
+            ]);
+        }
+        MonthlyPayrollItem::create([
+            'user_id' => $employee->id,
+            'month' => '2026-11',
+            'overtime_hours' => '2.00',
+            'overtime_pay' => '500.00',
+            'holiday_pay' => '100.00',
+            'night_differential_pay' => '50.00',
+            'sss' => '100.00',
+            'philhealth' => '50.00',
+            'hdmf' => '20.00',
+            'loan' => '30.00',
+            'withholding_tax' => '25.00',
+            'other_deduction' => '10.00',
+        ]);
+
+        $this->actingAs($employee)
+            ->getJson('/api/attendance/salary?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('thirteenthMonth.year', 2026)
+            ->assertJsonPath('thirteenthMonth.monthsIncluded', 1)
+            ->assertJsonPath('thirteenthMonth.basicPayBasis', '1200.00')
+            ->assertJsonPath('thirteenthMonth.estimatedAmount', '100.00');
+    }
+
+    public function test_employee_13th_month_estimate_counts_months_from_the_start_month(): void
+    {
+        config(['app.work_schedule_timezone' => 'Asia/Manila']);
+        $this->travelTo(Carbon::parse('2026-11-10 12:00:00', 'Asia/Manila'));
+        $employee = User::create([
+            'name' => 'Employee',
+            'email' => 'employee@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'employee',
+            'daily_rate' => '300.00',
+            'monthly_salary' => '1200.00',
+        ]);
+        $employee->forceFill([
+            'created_at' => Carbon::parse('2026-06-15 00:00:00', 'Asia/Manila'),
+        ])->save();
+        foreach (['2026-06-15', '2026-08-15', '2026-11-03'] as $date) {
+            AttendanceSession::create([
+                'user_id' => $employee->id,
+                'work_date' => $date,
+                'clock_in' => "{$date} 08:00:00",
+                'clock_out' => "{$date} 17:00:00",
+            ]);
+        }
+
+        $this->actingAs($employee)
+            ->getJson('/api/attendance/salary?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('thirteenthMonth.year', 2026)
+            ->assertJsonPath('thirteenthMonth.monthsIncluded', 6)
+            ->assertJsonPath('thirteenthMonth.basicPayBasis', '7200.00')
+            ->assertJsonPath('thirteenthMonth.estimatedAmount', '600.00');
+    }
+
     public function test_admin_can_view_monthly_payroll_for_all_employees(): void
     {
         config(['app.work_schedule_timezone' => 'Asia/Manila']);
@@ -2172,26 +2304,33 @@ class AttendanceTest extends TestCase
             ->assertJsonPath('periodEnd', '2026-11-30')
             ->assertJsonPath('summary.employeeCount', 2)
             ->assertJsonPath('summary.attendanceDays', 2)
-            ->assertJsonPath('summary.absentDays', 12)
-            ->assertJsonPath('summary.grossPay', '2000.00')
-            ->assertJsonPath('summary.totalDeductions', '7500.00')
-            ->assertJsonPath('summary.netPayroll', '2000.00')
+            ->assertJsonPath('summary.absentDays', 10)
+            ->assertJsonPath('summary.grossPay', '3250.00')
+            ->assertJsonPath('summary.thirteenthMonthYear', 2026)
+            ->assertJsonPath('summary.thirteenthMonthTotal', '791.67')
+            ->assertJsonPath('summary.totalDeductions', '6250.00')
+            ->assertJsonPath('summary.netPayroll', '3250.00')
             ->assertJsonPath('employees.0.name', 'Alpha Employee')
+            ->assertJsonPath('employees.0.thirteenthMonth.year', 2026)
+            ->assertJsonPath('employees.0.thirteenthMonth.basicPayBasis', '3500.00')
+            ->assertJsonPath('employees.0.thirteenthMonth.estimatedAmount', '291.67')
             ->assertJsonPath('employees.0.profilePhotoUrl', route('profile-photos.show', 'alpha.png'))
             ->assertJsonPath('employees.0.summary.dailyRate', '500.00')
             ->assertJsonPath('employees.0.summary.monthlySalary', '3500.00')
             ->assertJsonPath('employees.0.summary.grossEarnings', '3500.00')
-            ->assertJsonPath('employees.0.summary.grossPay', '500.00')
-            ->assertJsonPath('employees.0.summary.absentDeduction', '3000.00')
-            ->assertJsonPath('employees.0.summary.absentDays', 6)
+            ->assertJsonPath('employees.0.summary.grossPay', '1000.00')
+            ->assertJsonPath('employees.0.summary.absentDeduction', '2500.00')
+            ->assertJsonPath('employees.0.summary.absentDays', 5)
             ->assertJsonPath('employees.1.name', 'Bravo Employee')
+            ->assertJsonPath('employees.1.thirteenthMonth.basicPayBasis', '6000.00')
+            ->assertJsonPath('employees.1.thirteenthMonth.estimatedAmount', '500.00')
             ->assertJsonPath('employees.1.profilePhotoUrl', null)
             ->assertJsonPath('employees.1.summary.dailyRate', '750.00')
             ->assertJsonPath('employees.1.summary.monthlySalary', '6000.00')
             ->assertJsonPath('employees.1.summary.grossEarnings', '6000.00')
-            ->assertJsonPath('employees.1.summary.grossPay', '1500.00')
-            ->assertJsonPath('employees.1.summary.absentDeduction', '4500.00')
-            ->assertJsonPath('employees.1.summary.absentDays', 6);
+            ->assertJsonPath('employees.1.summary.grossPay', '2250.00')
+            ->assertJsonPath('employees.1.summary.absentDeduction', '3750.00')
+            ->assertJsonPath('employees.1.summary.absentDays', 5);
 
         $this->getJson('/api/admin/payroll?month=2026-13')->assertUnprocessable();
 
@@ -2263,17 +2402,19 @@ class AttendanceTest extends TestCase
             ->assertJsonPath('employees.0.position', 'Office Assistant')
             ->assertJsonPath('employees.0.summary.basicPay', '1000.00')
             ->assertJsonPath('employees.0.summary.overtimeHours', '2.50')
-            ->assertJsonPath('employees.0.summary.grossEarnings', '1650.00')
+            ->assertJsonPath('employees.0.summary.regularHolidayPay', '1000.00')
+            ->assertJsonPath('employees.0.summary.grossEarnings', '2650.00')
             ->assertJsonPath('employees.0.summary.totalDeductions', '235.00')
-            ->assertJsonPath('employees.0.summary.netSalary', '1415.00')
+            ->assertJsonPath('employees.0.summary.netSalary', '2415.00')
             ->assertJsonPath('summary.totalDeductions', '235.00')
-            ->assertJsonPath('summary.netPayroll', '1415.00');
+            ->assertJsonPath('summary.netPayroll', '2415.00');
         $this->actingAs($employee)
             ->getJson('/api/attendance/salary?month=2026-11')
             ->assertOk()
             ->assertJsonPath('employeeName', 'Jordan Lee')
             ->assertJsonPath('position', 'Office Assistant')
-            ->assertJsonPath('summary.netSalary', '1415.00');
+            ->assertJsonPath('summary.regularHolidayPay', '1000.00')
+            ->assertJsonPath('summary.netSalary', '2415.00');
 
         $student = User::create([
             'name' => 'Student',
@@ -2358,10 +2499,9 @@ class AttendanceTest extends TestCase
             ->assertJsonPath('summary.periodStart', '2026-11-01')
             ->assertJsonPath('summary.periodEnd', '2026-11-30')
             ->assertJsonPath('summary.attendanceDays', 1)
-            ->assertJsonPath('summary.absentDeduction', '800.00')
-            ->assertJsonPath('summary.absentDays', 8)
+            ->assertJsonPath('summary.absentDeduction', '700.00')
+            ->assertJsonPath('summary.absentDays', 7)
             ->assertJsonPath('summary.absentDates', [
-                '2026-11-02',
                 '2026-11-04',
                 '2026-11-05',
                 '2026-11-06',
@@ -2370,6 +2510,155 @@ class AttendanceTest extends TestCase
                 '2026-11-10',
                 '2026-11-11',
             ]);
+    }
+
+    public function test_regular_holiday_absences_keep_basic_salary_and_worked_holidays_add_basic_pay(): void
+    {
+        config(['app.work_schedule_timezone' => 'Asia/Manila']);
+        $this->travelTo(Carbon::parse('2026-12-02 12:00:00', 'Asia/Manila'));
+        $admin = User::create([
+            'name' => 'Administrator',
+            'email' => 'admin@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'admin',
+        ]);
+        $absentEmployee = User::create([
+            'name' => 'Absent Employee',
+            'email' => 'absent@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'employee',
+            'day_off_weekday' => 7,
+            'daily_rate' => '1000.00',
+            'monthly_salary' => '30000.00',
+        ]);
+        $workedEmployee = User::create([
+            'name' => 'Worked Employee',
+            'email' => 'worked@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'employee',
+            'day_off_weekday' => 1,
+            'daily_rate' => '1000.00',
+            'monthly_salary' => '30000.00',
+        ]);
+        foreach ([$absentEmployee, $workedEmployee] as $employee) {
+            $employee->forceFill([
+                'created_at' => Carbon::parse('2026-11-30 00:00:00', 'Asia/Manila'),
+            ])->save();
+        }
+        $this->actingAs($admin)
+            ->putJson('/api/admin/attendance/settings', [
+                'morningLateTime' => '08:06',
+                'afternoonLateTime' => '13:06',
+                'dailyRate' => '1000.00',
+                'deductionPerMinute' => '0.00',
+            ])
+            ->assertOk();
+        AttendanceSession::create([
+            'user_id' => $workedEmployee->id,
+            'work_date' => '2026-11-30',
+            'clock_in' => '2026-11-30 00:00:00',
+            'clock_out' => '2026-11-30 09:00:00',
+            'morning_clock_in' => '2026-11-30 00:00:00',
+            'morning_clock_out' => '2026-11-30 04:00:00',
+            'afternoon_clock_in' => '2026-11-30 05:00:00',
+            'afternoon_clock_out' => '2026-11-30 09:00:00',
+        ]);
+
+        $this->getJson('/api/admin/payroll?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('employees.0.summary.absentDays', 0)
+            ->assertJsonPath('employees.0.summary.absentDeduction', '0.00')
+            ->assertJsonPath('employees.0.summary.grossPay', '30000.00')
+            ->assertJsonPath('employees.1.days.0.holidayName', 'Bonifacio Day')
+            ->assertJsonPath('employees.1.days.0.basePay', '1000.00')
+            ->assertJsonPath('employees.1.days.0.regularHolidayPay', '1000.00')
+            ->assertJsonPath('employees.1.days.0.netPay', '2000.00')
+            ->assertJsonPath('employees.1.summary.regularHolidayPay', '1000.00')
+            ->assertJsonPath('employees.1.summary.grossEarnings', '31000.00')
+            ->assertJsonPath('employees.1.summary.grossPay', '31000.00')
+            ->assertJsonPath('summary.regularHolidayPay', '1000.00')
+            ->assertJsonPath('summary.grossPay', '61000.00');
+
+        $this->actingAs($workedEmployee)
+            ->getJson('/api/attendance/salary?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('summary.regularHolidayPay', '1000.00')
+            ->assertJsonPath('days.0.regularHolidayPay', '1000.00')
+            ->assertJsonPath('thirteenthMonth.monthsIncluded', 2)
+            ->assertJsonPath('thirteenthMonth.basicPayBasis', '60000.00')
+            ->assertJsonPath('thirteenthMonth.estimatedAmount', '5000.00');
+    }
+
+    public function test_november_2_regular_holiday_attendance_adds_the_holiday_premium(): void
+    {
+        config(['app.work_schedule_timezone' => 'Asia/Manila']);
+        $this->travelTo(Carbon::parse('2026-11-03 12:00:00', 'Asia/Manila'));
+        $employee = User::create([
+            'name' => 'Employee',
+            'email' => 'employee@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'employee',
+            'daily_rate' => '1000.00',
+            'monthly_salary' => '30000.00',
+        ]);
+        $employee->forceFill([
+            'created_at' => Carbon::parse('2026-10-01 00:00:00', 'Asia/Manila'),
+        ])->save();
+        AttendanceSession::create([
+            'user_id' => $employee->id,
+            'work_date' => '2026-11-02',
+            'clock_in' => '2026-11-02 00:00:00',
+            'clock_out' => '2026-11-02 09:00:00',
+        ]);
+
+        $this->actingAs($employee)
+            ->getJson('/api/attendance/salary?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('summary.regularHolidayPay', '1000.00')
+            ->assertJsonPath('days.0.holidayName', "All Souls' Day")
+            ->assertJsonPath('days.0.regularHolidayPay', '1000.00')
+            ->assertJsonPath('thirteenthMonth.monthsIncluded', 2)
+            ->assertJsonPath('thirteenthMonth.basicPayBasis', '60000.00')
+            ->assertJsonPath('thirteenthMonth.estimatedAmount', '5000.00');
+    }
+
+    public function test_seven_hours_or_more_of_attendance_gets_full_daily_pay(): void
+    {
+        config(['app.work_schedule_timezone' => 'Asia/Manila']);
+        $this->travelTo(Carbon::parse('2026-11-07 12:00:00', 'Asia/Manila'));
+        $employee = User::create([
+            'name' => 'Late Shift Employee',
+            'email' => 'late-shift@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'employee',
+            'work_shift' => 'late',
+            'daily_rate' => '1000.00',
+            'monthly_salary' => '30000.00',
+        ]);
+        $employee->forceFill([
+            'created_at' => Carbon::parse('2026-11-01 00:00:00', 'Asia/Manila'),
+        ])->save();
+        foreach ([
+            ['2026-11-05', '07:00:00'],
+            ['2026-11-06', '06:59:00'],
+        ] as [$date, $clockOut]) {
+            AttendanceSession::create([
+                'user_id' => $employee->id,
+                'work_date' => $date,
+                'clock_in' => "{$date} 00:00:00",
+                'clock_out' => "{$date} {$clockOut}",
+            ]);
+        }
+
+        $this->actingAs($employee)
+            ->getJson('/api/attendance/salary?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('days.0.workedMinutes', 420)
+            ->assertJsonPath('days.0.attendanceType', 'full-day')
+            ->assertJsonPath('days.0.basePay', '1000.00')
+            ->assertJsonPath('days.1.workedMinutes', 419)
+            ->assertJsonPath('days.1.attendanceType', 'half-day')
+            ->assertJsonPath('days.1.basePay', '500.00');
     }
 
     public function test_each_day_counts_once_toward_student_and_admin_attendance_totals(): void
@@ -2724,6 +3013,31 @@ class AttendanceTest extends TestCase
         $this->assertDatabaseCount('users', 1);
     }
 
+    public function test_registration_rate_limit_does_not_block_different_emails_on_shared_ip(): void
+    {
+        foreach (range(1, 10) as $attempt) {
+            $this->postJson('/api/auth/register', [
+                'name' => '',
+                'email' => $attempt % 2 === 0 ? 'first@example.test' : 'FIRST@example.test',
+                'password' => 'short',
+            ])->assertUnprocessable();
+        }
+
+        $this->postJson('/api/auth/register', [
+            'name' => 'First Account',
+            'email' => 'first@example.test',
+            'password' => 'secure-password-123',
+        ])->assertTooManyRequests();
+
+        $this->postJson('/api/auth/register', [
+            'name' => 'Second Account',
+            'email' => 'second@example.test',
+            'password' => 'secure-password-123',
+        ])->assertCreated();
+
+        $this->assertDatabaseHas('users', ['email' => 'second@example.test']);
+    }
+
     public function test_only_admins_can_create_employee_accounts(): void
     {
         $student = User::create([
@@ -3034,6 +3348,25 @@ class AttendanceTest extends TestCase
             'email' => $employee->email,
             'password' => 'new-secure-password',
         ])->assertOk();
+    }
+
+    public function test_employee_profile_shows_the_company_start_date(): void
+    {
+        config(['app.work_schedule_timezone' => 'Asia/Manila']);
+        $employee = User::create([
+            'name' => 'Employee',
+            'email' => 'employee@example.test',
+            'password' => Hash::make('secure-password'),
+            'role' => 'employee',
+        ]);
+        $employee->forceFill([
+            'created_at' => Carbon::parse('2026-03-15 00:00:00', 'Asia/Manila'),
+        ])->save();
+
+        $this->actingAs($employee)
+            ->getJson('/api/profile')
+            ->assertOk()
+            ->assertJsonPath('user.employmentStartDate', '2026-03-15');
     }
 
     public function test_only_admins_can_manage_courses_and_duplicate_names_are_rejected(): void
